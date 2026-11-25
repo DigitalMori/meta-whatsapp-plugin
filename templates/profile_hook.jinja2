@@ -1,0 +1,83 @@
+{# Meta WhatsApp: order updates switch on the customer profile (core hook "storefront_profile"). #}
+<div id="zenWhatsAppProfile" class="hidden rounded-lg border border-white/10 p-4">
+    <div class="flex items-start justify-between gap-3">
+        <div>
+            <p class="text-sm font-semibold text-white flex items-center gap-1.5"><i class="ti ti-brand-whatsapp"></i> {{ _('WhatsApp order updates') }}</p>
+            <p id="zenWhatsAppProfileText" class="text-xs text-slate-400 mt-1"></p>
+        </div>
+        <button type="button" id="zenWhatsAppProfileToggle" class="shrink-0 px-3 py-1.5 text-xs rounded-md border border-white/15 text-slate-200 hover:bg-white/5"></button>
+    </div>
+    <div id="zenWhatsAppProfileForm" class="hidden mt-3 flex flex-col sm:flex-row gap-2">
+        <input id="zenWhatsAppProfilePhone" type="tel" autocomplete="tel" placeholder="+39 333 1234567" aria-label="{{ _('Mobile number') }}"
+               class="flex-1 px-3 py-2 bg-slate-950 border border-white/15 text-white text-xs rounded-md outline-none focus:border-emerald-500">
+        <button type="button" id="zenWhatsAppProfileSave" class="px-3 py-2 text-xs rounded-md bg-emerald-600 text-white font-semibold">{{ _('Turn on') }}</button>
+    </div>
+    <p id="zenWhatsAppProfileStatus" class="text-[11px] text-slate-300 mt-2 min-h-[1rem]" role="status"></p>
+</div>
+<script nonce="{{ script_nonce() }}">
+    (function zenWhatsAppProfile() {
+        const API = '/api/v1/plugins/meta_whatsapp/optin';
+        const T = {
+            on: {{ _('You receive order updates on WhatsApp at {phone}.') | tojson }},
+            offText: {{ _('Get confirmations, payment and shipping updates of your orders on WhatsApp.') | tojson }},
+            stop: {{ _('Turn off') | tojson }},
+            start: {{ _('Turn on') | tojson }},
+            failed: {{ _('Could not save your WhatsApp preference.') | tojson }},
+        };
+        const box = document.getElementById('zenWhatsAppProfile');
+        const text = document.getElementById('zenWhatsAppProfileText');
+        const toggle = document.getElementById('zenWhatsAppProfileToggle');
+        const form = document.getElementById('zenWhatsAppProfileForm');
+        const phone = document.getElementById('zenWhatsAppProfilePhone');
+        const save = document.getElementById('zenWhatsAppProfileSave');
+        const status = document.getElementById('zenWhatsAppProfileStatus');
+        if (!box) return;
+
+        function render(state) {
+            box.classList.remove('hidden');
+            form.classList.add('hidden');
+            if (state.opted_in) {
+                text.textContent = T.on.replace('{phone}', state.phone || '');
+                toggle.textContent = T.stop;
+                toggle.classList.remove('hidden');
+            } else {
+                text.textContent = T.offText;
+                toggle.textContent = T.start;
+                toggle.classList.remove('hidden');
+            }
+            toggle.dataset.optedIn = state.opted_in ? '1' : '';
+        }
+
+        async function call(method, body) {
+            const response = await fetch(API, {
+                method, credentials: 'same-origin',
+                headers: body ? { 'Content-Type': 'application/json' } : {},
+                body: body ? JSON.stringify(body) : undefined,
+            });
+            let data = {};
+            try { data = await response.json(); } catch (e) { data = {}; }
+            if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : T.failed);
+            return data;
+        }
+
+        toggle.addEventListener('click', async () => {
+            status.textContent = '';
+            if (toggle.dataset.optedIn) {
+                try { render(await call('DELETE')); } catch (e) { status.textContent = e.message; }
+            } else {
+                form.classList.remove('hidden');
+                toggle.classList.add('hidden');
+                phone.focus();
+            }
+        });
+        save.addEventListener('click', async () => {
+            status.textContent = '';
+            try { render(await call('POST', { phone: phone.value.trim(), source: 'profile' })); } catch (e) { status.textContent = e.message; }
+        });
+
+        fetch(API, { credentials: 'same-origin' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((state) => { if (state && (state.offered || state.opted_in)) render(state); })
+            .catch(() => {});
+    })();
+</script>

@@ -1,0 +1,77 @@
+                // Meta WhatsApp plugin: opt-in checkbox for order updates in the checkout form.
+                // Never pre-ticked: it only reflects a consent the customer already gave.
+                (function zenshopWhatsAppOptin() {
+                    const form = document.querySelector('[data-widget="checkout-form"], [data-zenshop-widget="checkout-form"]');
+                    if (!form || form.querySelector('#zenWhatsAppOptin')) return;
+                    const API = '/api/v1/plugins/meta_whatsapp/optin';
+                    const T = {
+                        label: {{ _('Send me order updates on WhatsApp') | tojson }},
+                        hint: {{ _('We will use the phone number above. You can stop them at any time from your profile or by replying STOP.') | tojson }},
+                        phoneNeeded: {{ _('Enter your mobile number above to receive WhatsApp updates.') | tojson }},
+                        saved: {{ _('WhatsApp updates on for {phone}.') | tojson }},
+                        off: {{ _('WhatsApp updates off.') | tojson }},
+                        failed: {{ _('Could not save your WhatsApp preference.') | tojson }},
+                    };
+
+                    function phoneInput() { return form.querySelector('[name="phone"]') || form.querySelector('#checkout-phone'); }
+
+                    async function request(method, body) {
+                        const response = await fetch(API, {
+                            method, credentials: 'same-origin',
+                            headers: body ? { 'Content-Type': 'application/json' } : {},
+                            body: body ? JSON.stringify(body) : undefined,
+                        });
+                        let data = {};
+                        try { data = await response.json(); } catch (e) { data = {}; }
+                        return { ok: response.ok, data };
+                    }
+
+                    fetch(API, { credentials: 'same-origin' })
+                        .then((r) => (r.ok ? r.json() : null))
+                        .then((state) => {
+                            if (!state || !state.offered) return;
+                            const box = document.createElement('div');
+                            box.id = 'zenWhatsAppOptin';
+                            box.className = 'mt-3 rounded-md border border-white/10 p-3 text-xs';
+                            const label = document.createElement('label');
+                            label.className = 'flex items-start gap-2 cursor-pointer';
+                            const checkbox = document.createElement('input');
+                            checkbox.type = 'checkbox';
+                            checkbox.className = 'mt-0.5';
+                            checkbox.checked = !!state.opted_in;
+                            const text = document.createElement('span');
+                            const icon = document.createElement('i');
+                            icon.className = 'ti ti-brand-whatsapp mr-1';
+                            text.append(icon, document.createTextNode(T.label));
+                            label.append(checkbox, text);
+                            const hint = document.createElement('p');
+                            hint.className = 'mt-1 text-[11px] opacity-70';
+                            hint.textContent = T.hint;
+                            const status = document.createElement('p');
+                            status.className = 'mt-1 text-[11px]';
+                            status.setAttribute('role', 'status');
+                            box.append(label, hint, status);
+                            form.appendChild(box);
+
+                            async function save() {
+                                status.textContent = '';
+                                if (!checkbox.checked) {
+                                    const { ok } = await request('DELETE');
+                                    status.textContent = ok ? T.off : T.failed;
+                                    return;
+                                }
+                                const input = phoneInput();
+                                const phone = input ? input.value.trim() : '';
+                                if (!phone) { checkbox.checked = false; status.textContent = T.phoneNeeded; if (input) input.focus(); return; }
+                                const { ok, data } = await request('POST', { phone, source: 'checkout' });
+                                if (!ok) { checkbox.checked = false; status.textContent = typeof data.detail === 'string' ? data.detail : T.failed; return; }
+                                status.textContent = T.saved.replace('{phone}', data.phone || '');
+                            }
+
+                            checkbox.addEventListener('change', () => { save().catch(() => { status.textContent = T.failed; }); });
+                            // A number corrected after ticking the box is saved again.
+                            const input = phoneInput();
+                            if (input) input.addEventListener('change', () => { if (checkbox.checked) save().catch(() => {}); });
+                        })
+                        .catch(() => {});
+                })();
