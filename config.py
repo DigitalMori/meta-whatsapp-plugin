@@ -27,8 +27,7 @@ TEMPLATE_KEYS = {
 }
 
 DEFAULT_GRAPH_VERSION = "v24.0"
-DEFAULT_LANGUAGE = "it"
-DEFAULT_COUNTRY_CODE = "39"
+FALLBACK_LANGUAGE = "en"  # used only when neither the setting nor the store gives a valid language
 _TEMPLATE_NAME = re.compile(r"^[a-z0-9_]{1,512}$")
 _LANGUAGE = re.compile(r"^[a-z]{2,3}(_[A-Z]{2})?$")
 
@@ -44,14 +43,34 @@ def _secret(value: Any) -> str:
     return (decrypt_field(value or "") or "").strip()
 
 
+def _clean_language(value: Any) -> str:
+    """A template language code (``it``, ``en_US``) or "" when the value is not one."""
+    language, _, region = str(value or "").strip().replace("-", "_").partition("_")
+    code = f"{language.lower()}_{region.upper()}" if region else language.lower()
+    return code if _LANGUAGE.fullmatch(code) else ""
+
+
+def _clean_country_code(value: Any) -> str:
+    digits = re.sub(r"\D", "", str(value or ""))
+    return digits if 1 <= len(digits) <= 3 else ""
+
+
+@dataclass(frozen=True)
+class StoreDefaults:
+    """What the shop already says about itself; used for the settings left empty."""
+
+    country_code: str = ""  # international dialing prefix of the store country
+    language: str = ""      # default store language
+
+
 @dataclass(frozen=True)
 class MetaWhatsAppConfig:
     phone_number_id: str = ""
     access_token: str = ""
     app_secret: str = ""
     verify_token: str = ""
-    default_country_code: str = DEFAULT_COUNTRY_CODE
-    language: str = DEFAULT_LANGUAGE
+    default_country_code: str = ""
+    language: str = FALLBACK_LANGUAGE
     graph_version: str = DEFAULT_GRAPH_VERSION
     templates: Dict[str, str] = field(default_factory=dict)  # notification -> template name
 
@@ -72,11 +91,13 @@ class MetaWhatsAppConfig:
         return self.templates.get(notification, "")
 
     @classmethod
-    def from_settings(cls, extra: Mapping[str, Any]) -> "MetaWhatsAppConfig":
+    def from_settings(cls, extra: Mapping[str, Any], defaults: StoreDefaults = StoreDefaults()) -> "MetaWhatsAppConfig":
         extra = extra or {}
         phone_number_id = str(extra.get(PHONE_NUMBER_ID_KEY) or "").strip()
-        country = re.sub(r"\D", "", str(extra.get(COUNTRY_CODE_KEY) or DEFAULT_COUNTRY_CODE))
-        language = str(extra.get(LANGUAGE_KEY) or DEFAULT_LANGUAGE).strip()
+        country = _clean_country_code(extra.get(COUNTRY_CODE_KEY)) or _clean_country_code(defaults.country_code)
+        language = (
+            _clean_language(extra.get(LANGUAGE_KEY)) or _clean_language(defaults.language) or FALLBACK_LANGUAGE
+        )
         templates = {}
         for notification, key in TEMPLATE_KEYS.items():
             name = str(extra.get(key) or "").strip().lower()
@@ -86,8 +107,8 @@ class MetaWhatsAppConfig:
             access_token=_secret(extra.get(ACCESS_TOKEN_KEY)),
             app_secret=_secret(extra.get(APP_SECRET_KEY)),
             verify_token=_secret(extra.get(VERIFY_TOKEN_KEY)),
-            default_country_code=country if 1 <= len(country) <= 3 else DEFAULT_COUNTRY_CODE,
-            language=language if _LANGUAGE.fullmatch(language) else DEFAULT_LANGUAGE,
+            default_country_code=country,
+            language=language,
             graph_version=_clean_version(extra.get(GRAPH_VERSION_KEY)),
             templates=templates,
         )

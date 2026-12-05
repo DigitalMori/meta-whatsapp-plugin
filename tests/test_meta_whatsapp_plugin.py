@@ -26,11 +26,14 @@ from app.plugins.meta_whatsapp.cloud_client import WhatsAppApiError, WhatsAppClo
 from app.plugins.meta_whatsapp.config import (
     ACCESS_TOKEN_KEY,
     APP_SECRET_KEY,
+    LANGUAGE_KEY,
     PHONE_NUMBER_ID_KEY,
     TEMPLATE_KEYS,
     VERIFY_TOKEN_KEY,
     MetaWhatsAppConfig,
 )
+from app.plugins.meta_whatsapp.core_adapter import store_config
+from app.plugins.meta_whatsapp.dialing import dialing_prefix
 from app.plugins.meta_whatsapp.dispatcher import MAX_AGE, MessageDispatcher
 from app.plugins.meta_whatsapp.models import MetaWhatsAppMessageORM, MetaWhatsAppOptinORM
 from app.plugins.meta_whatsapp.notifications import format_amount, message_key, template_parameters
@@ -63,12 +66,13 @@ def _set_extra(values: Dict[str, Any]) -> None:
         db.commit()
 
 
-ALL_KEYS = [PHONE_NUMBER_ID_KEY, ACCESS_TOKEN_KEY, APP_SECRET_KEY, VERIFY_TOKEN_KEY, *TEMPLATE_KEYS.values()]
+ALL_KEYS = [PHONE_NUMBER_ID_KEY, ACCESS_TOKEN_KEY, APP_SECRET_KEY, VERIFY_TOKEN_KEY, LANGUAGE_KEY, *TEMPLATE_KEYS.values()]
 
 
 @pytest.fixture
 def configured(monkeypatch):
     _set_extra({PHONE_NUMBER_ID_KEY: PHONE_NUMBER_ID, ACCESS_TOKEN_KEY: TOKEN, APP_SECRET_KEY: APP_SECRET, VERIFY_TOKEN_KEY: VERIFY,
+                LANGUAGE_KEY: "it",
                 **{TEMPLATE_KEYS[n]: name for n, name in TEMPLATES.items()}})
     kicks: List[int] = []
     monkeypatch.setattr(runtime, "request_delivery", lambda: kicks.append(1))
@@ -398,3 +402,26 @@ def test_pages_include_the_plugin(configured):
     assert profile.status_code == 200 and 'id="zenWhatsAppProfile"' in profile.text
     page = TestClient(app).get("/backoffice/plugins/meta_whatsapp/messages", headers=ADMIN_HEADERS)
     assert page.status_code == 200 and "metaWhatsAppAdmin" in page.text
+
+
+def test_empty_settings_follow_the_store():
+    store = SimpleNamespace(extra_settings={"tax": {"base_country": "GB"}}, default_locale="en")
+    config = store_config(store)
+    assert config.default_country_code == "44" and config.language == "en"
+    store.extra_settings["meta_whatsapp_default_country_code"] = "+41"
+    store.extra_settings["meta_whatsapp_template_language"] = "pt-br"
+    config = store_config(store)
+    assert config.default_country_code == "41" and config.language == "pt_BR"
+
+
+@pytest.mark.parametrize("raw,prefix,expected", [
+    ("07911 123456", "44", "447911123456"), ("06 12 34 56 78", "33", "33612345678"),
+    ("06 6982 1234", "39", "390669821234"), ("612 345 678", "34", "34612345678"),
+    ("3331234567", "", None), ("+44 7911 123456", "", "447911123456"),
+])
+def test_national_numbers_by_country(raw, prefix, expected):
+    assert normalize_phone(raw, prefix) == expected
+
+
+def test_unknown_country_has_no_prefix():
+    assert dialing_prefix("zz") == "" and dialing_prefix("de") == "49"

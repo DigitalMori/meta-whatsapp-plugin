@@ -3,6 +3,8 @@
 import re
 from typing import Optional
 
+from app.plugins.meta_whatsapp.dialing import international_digits
+
 _SEPARATORS = re.compile(r"[\s().\-/]")
 
 
@@ -15,8 +17,10 @@ def normalize_phone(raw: Optional[str], default_country_code: str) -> Optional[s
         digits = text[1:]
     elif text.startswith("00"):
         digits = text[2:]
+    elif default_country_code and text.isdigit():
+        digits = international_digits(text, default_country_code)
     else:
-        digits = f"{default_country_code}{text}"
+        return None  # a national number cannot be completed without a country
     if not digits.isdigit() or not 8 <= len(digits) <= 15 or digits.startswith("0"):
         return None
     return digits

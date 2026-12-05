@@ -17,8 +17,8 @@ Sends order updates on WhatsApp (Business Cloud API) to the customers of [ZenSho
 | WhatsApp access token | empty | Permanent system user token with `whatsapp_business_messaging`. Stored encrypted. |
 | Meta app secret | empty | Verifies webhook calls. Stored encrypted. |
 | Webhook verify token | empty | Any long random text. Stored encrypted. |
-| Default country code | `39` | Added to numbers entered without an international prefix. Change it to your country. |
-| Template language | `it` | Language of the approved templates, e.g. `en_US`. |
+| Default country code | empty | Added to numbers entered without an international prefix. Empty: the prefix of the store's tax country. |
+| Template language | empty | Language of the approved templates, e.g. `en_US`. Empty: the default store language. Set it if your templates use a regional code such as `pt_BR`. |
 | Template: order received / payment confirmed / order shipped / order cancelled | empty | Approved template name. Empty: that message is not sent. |
 | Graph API version | `v24.0` |  |
 
