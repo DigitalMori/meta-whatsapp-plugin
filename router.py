@@ -19,7 +19,7 @@ from app.schemas.user import UserInternal
 from app.plugins.meta_whatsapp import runtime
 from app.plugins.meta_whatsapp.cloud_client import WhatsAppApiError, WhatsAppCloudClient
 from app.plugins.meta_whatsapp.config import MetaWhatsAppConfig
-from app.plugins.meta_whatsapp.core_adapter import public_base_url
+from app.plugins.meta_whatsapp.core_adapter import public_base_url, store_config
 from app.plugins.meta_whatsapp.phone import mask_phone, normalize_phone
 from app.plugins.meta_whatsapp.repository import MessageRepository, OptinRepository
 from app.plugins.meta_whatsapp.webhook import WebhookSignatureError, parse_update, verify_signature
@@ -34,8 +34,7 @@ router = APIRouter(prefix="/meta_whatsapp", tags=["Plugin: Meta WhatsApp"])
 
 
 def get_whatsapp_config(db: Session = Depends(get_db)) -> MetaWhatsAppConfig:
-    store = SettingsRepository(db).get_settings(1)
-    return MetaWhatsAppConfig.from_settings(getattr(store, "extra_settings", None) or {})
+    return store_config(SettingsRepository(db).get_settings(1))
 
 
 def get_whatsapp_client(config: MetaWhatsAppConfig = Depends(get_whatsapp_config)) -> WhatsAppCloudClient:

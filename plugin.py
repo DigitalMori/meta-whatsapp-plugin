@@ -11,9 +11,7 @@ from app.plugins.meta_whatsapp.config import (
     ACCESS_TOKEN_KEY,
     APP_SECRET_KEY,
     COUNTRY_CODE_KEY,
-    DEFAULT_COUNTRY_CODE,
     DEFAULT_GRAPH_VERSION,
-    DEFAULT_LANGUAGE,
     GRAPH_VERSION_KEY,
     LANGUAGE_KEY,
     ORDER_CANCELLED,
@@ -45,7 +43,7 @@ class MetaWhatsAppPlugin(BasePlugin):
 
     id = "meta_whatsapp"
     name = "Meta WhatsApp"
-    version = "1.0.0"
+    version = "1.1.0"
     description = "Sends order updates on WhatsApp to customers who ask for them at checkout."
     author = "ZenShop Team"
 
@@ -120,15 +118,15 @@ class MetaWhatsAppPlugin(BasePlugin):
                 "key": COUNTRY_CODE_KEY,
                 "label": N_("Default country code"),
                 "type": "text",
-                "default": DEFAULT_COUNTRY_CODE,
-                "description": N_("Added to numbers entered without an international prefix (e.g. 39 for Italy)."),
+                "default": "",
+                "description": N_("Added to numbers entered without an international prefix (e.g. 44). Empty: the prefix of the store's tax country."),
             },
             {
                 "key": LANGUAGE_KEY,
                 "label": N_("Template language"),
                 "type": "text",
-                "default": DEFAULT_LANGUAGE,
-                "description": N_("Language code of the approved templates, e.g. it or en_US."),
+                "default": "",
+                "description": N_("Language code of the approved templates, e.g. it or en_US. Empty: the default store language."),
             },
         ]
         for notification, key in TEMPLATE_KEYS.items():

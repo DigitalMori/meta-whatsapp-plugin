@@ -6,13 +6,24 @@ from app.core.collaborators import get_plugin_manager, order_details_for
 from app.core.config import settings
 from app.core.exceptions import EntityNotFoundError
 from app.core.uow import SqlAlchemyUnitOfWork
-from app.plugins.meta_whatsapp.config import MetaWhatsAppConfig
+from app.plugins.meta_whatsapp.config import MetaWhatsAppConfig, StoreDefaults
+from app.plugins.meta_whatsapp.dialing import dialing_prefix
+from app.services.tax.settings import tax_settings_of
 
 PLUGIN_ID = "meta_whatsapp"
 
 
 def public_base_url() -> str:
     return str(settings.PUBLIC_BASE_URL).rstrip("/")
+
+
+def store_config(store: Any) -> MetaWhatsAppConfig:
+    """Plugin configuration of ``store``: empty settings follow its tax country and default language."""
+    defaults = StoreDefaults(
+        country_code=dialing_prefix(tax_settings_of(store).base_country),
+        language=str(getattr(store, "default_locale", None) or ""),
+    )
+    return MetaWhatsAppConfig.from_settings(getattr(store, "extra_settings", None) or {}, defaults)
 
 
 class CoreWhatsAppGateway:
@@ -28,7 +39,7 @@ class CoreWhatsAppGateway:
         return uow.settings.get_settings(1)
 
     def config(self, uow: Any) -> MetaWhatsAppConfig:
-        return MetaWhatsAppConfig.from_settings(getattr(self._store(uow), "extra_settings", None) or {})
+        return store_config(self._store(uow))
 
     def store_currency(self, uow: Any) -> str:
         return str(getattr(self._store(uow), "currency", None) or "EUR")
