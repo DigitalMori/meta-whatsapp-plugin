@@ -6,6 +6,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from app.core.security import safe_compare
+
 # Replies that withdraw consent (WhatsApp Business policy: opting out must be easy).
 OPT_OUT_KEYWORDS = frozenset({"stop", "annulla", "cancella", "disiscrivi", "unsubscribe", "arret", "arrêt", "baja"})
 MAX_BODY_BYTES = 1_000_000
@@ -22,7 +24,7 @@ def verify_signature(raw_body: bytes, header: Optional[str], app_secret: str) ->
     if not header or not header.startswith("sha256=") or len(raw_body) > MAX_BODY_BYTES:
         raise WebhookSignatureError("missing or malformed signature")
     expected = hmac.new(app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, header[len("sha256="):].strip().lower()):
+    if not safe_compare(header[len("sha256="):].strip().lower(), expected):
         raise WebhookSignatureError("signature mismatch")
     try:
         payload = json.loads(raw_body)

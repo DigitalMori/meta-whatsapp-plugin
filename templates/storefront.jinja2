@@ -11,12 +11,15 @@
                         saved: {{ _('WhatsApp updates on for {phone}.') | tojson }},
                         off: {{ _('WhatsApp updates off.') | tojson }},
                         failed: {{ _('Could not save your WhatsApp preference.') | tojson }},
+                        codeSent: {{ _('We sent a code on WhatsApp to {phone}. Enter it to confirm.') | tojson }},
+                        verify: {{ _('Verify') | tojson }},
+                        codeLabel: {{ _('Verification code') | tojson }},
                     };
 
                     function phoneInput() { return form.querySelector('[name="phone"]') || form.querySelector('#checkout-phone'); }
 
-                    async function request(method, body) {
-                        const response = await fetch(API, {
+                    async function request(method, body, suffix) {
+                        const response = await fetch(API + (suffix || ''), {
                             method, credentials: 'same-origin',
                             headers: body ? { 'Content-Type': 'application/json' } : {},
                             body: body ? JSON.stringify(body) : undefined,
@@ -50,7 +53,24 @@
                             const status = document.createElement('p');
                             status.className = 'mt-1 text-[11px]';
                             status.setAttribute('role', 'status');
-                            box.append(label, hint, status);
+                            // Step 2 of the opt-in: the code sent on WhatsApp. The field copies the form's own phone field.
+                            const codeRow = document.createElement('div');
+                            codeRow.className = 'mt-2 flex gap-2';
+                            codeRow.hidden = true;
+                            const codeInput = document.createElement('input');
+                            codeInput.type = 'text';
+                            codeInput.inputMode = 'numeric';
+                            codeInput.autocomplete = 'one-time-code';
+                            codeInput.maxLength = 6;
+                            codeInput.setAttribute('aria-label', T.codeLabel);
+                            const sample = phoneInput();
+                            codeInput.className = sample ? sample.className : '';
+                            const codeButton = document.createElement('button');
+                            codeButton.type = 'button';
+                            codeButton.className = 'px-3 py-1.5 text-xs rounded-md bg-emerald-600 text-white font-semibold';
+                            codeButton.textContent = T.verify;
+                            codeRow.append(codeInput, codeButton);
+                            box.append(label, hint, codeRow, status);
                             form.appendChild(box);
 
                             async function save() {
@@ -65,8 +85,26 @@
                                 if (!phone) { checkbox.checked = false; status.textContent = T.phoneNeeded; if (input) input.focus(); return; }
                                 const { ok, data } = await request('POST', { phone, source: 'checkout' });
                                 if (!ok) { checkbox.checked = false; status.textContent = typeof data.detail === 'string' ? data.detail : T.failed; return; }
+                                if (data.verification_required) {
+                                    codeRow.hidden = false;
+                                    status.textContent = T.codeSent.replace('{phone}', data.phone || '');
+                                    codeInput.focus();
+                                    return;
+                                }
+                                codeRow.hidden = true;
                                 status.textContent = T.saved.replace('{phone}', data.phone || '');
                             }
+
+                            codeButton.addEventListener('click', async () => {
+                                status.textContent = '';
+                                try {
+                                    const { ok, data } = await request('POST', { code: codeInput.value.trim() }, '/verify');
+                                    if (!ok) { status.textContent = typeof data.detail === 'string' ? data.detail : T.failed; return; }
+                                    codeRow.hidden = true;
+                                    codeInput.value = '';
+                                    status.textContent = T.saved.replace('{phone}', data.phone || '');
+                                } catch (e) { status.textContent = T.failed; }
+                            });
 
                             checkbox.addEventListener('change', () => { save().catch(() => { status.textContent = T.failed; }); });
                             // A number corrected after ticking the box is saved again.

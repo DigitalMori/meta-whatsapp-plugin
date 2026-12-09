@@ -12,6 +12,11 @@
                class="flex-1 px-3 py-2 bg-slate-950 border border-white/15 text-white text-xs rounded-md outline-none focus:border-emerald-500">
         <button type="button" id="zenWhatsAppProfileSave" class="px-3 py-2 text-xs rounded-md bg-emerald-600 text-white font-semibold">{{ _('Turn on') }}</button>
     </div>
+    <div id="zenWhatsAppProfileCodeForm" class="hidden mt-3 flex flex-col sm:flex-row gap-2">
+        <input id="zenWhatsAppProfileCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="123456" aria-label="{{ _('Verification code') }}"
+               class="flex-1 px-3 py-2 bg-slate-950 border border-white/15 text-white text-xs rounded-md outline-none focus:border-emerald-500">
+        <button type="button" id="zenWhatsAppProfileVerify" class="px-3 py-2 text-xs rounded-md bg-emerald-600 text-white font-semibold">{{ _('Verify') }}</button>
+    </div>
     <p id="zenWhatsAppProfileStatus" class="text-[11px] text-slate-300 mt-2 min-h-[1rem]" role="status"></p>
 </div>
 <script nonce="{{ script_nonce() }}">
@@ -23,6 +28,7 @@
             stop: {{ _('Turn off') | tojson }},
             start: {{ _('Turn on') | tojson }},
             failed: {{ _('Could not save your WhatsApp preference.') | tojson }},
+            codeSent: {{ _('We sent a code on WhatsApp to {phone}. Enter it below.') | tojson }},
         };
         const box = document.getElementById('zenWhatsAppProfile');
         const text = document.getElementById('zenWhatsAppProfileText');
@@ -30,12 +36,16 @@
         const form = document.getElementById('zenWhatsAppProfileForm');
         const phone = document.getElementById('zenWhatsAppProfilePhone');
         const save = document.getElementById('zenWhatsAppProfileSave');
+        const codeForm = document.getElementById('zenWhatsAppProfileCodeForm');
+        const code = document.getElementById('zenWhatsAppProfileCode');
+        const verify = document.getElementById('zenWhatsAppProfileVerify');
         const status = document.getElementById('zenWhatsAppProfileStatus');
         if (!box) return;
 
         function render(state) {
             box.classList.remove('hidden');
             form.classList.add('hidden');
+            codeForm.classList.add('hidden');
             if (state.opted_in) {
                 text.textContent = T.on.replace('{phone}', state.phone || '');
                 toggle.textContent = T.stop;
@@ -48,8 +58,8 @@
             toggle.dataset.optedIn = state.opted_in ? '1' : '';
         }
 
-        async function call(method, body) {
-            const response = await fetch(API, {
+        async function call(method, body, suffix) {
+            const response = await fetch(API + (suffix || ''), {
                 method, credentials: 'same-origin',
                 headers: body ? { 'Content-Type': 'application/json' } : {},
                 body: body ? JSON.stringify(body) : undefined,
@@ -72,7 +82,21 @@
         });
         save.addEventListener('click', async () => {
             status.textContent = '';
-            try { render(await call('POST', { phone: phone.value.trim(), source: 'profile' })); } catch (e) { status.textContent = e.message; }
+            try {
+                const data = await call('POST', { phone: phone.value.trim(), source: 'profile' });
+                if (data.verification_required) {
+                    form.classList.add('hidden');
+                    codeForm.classList.remove('hidden');
+                    status.textContent = T.codeSent.replace('{phone}', data.phone || '');
+                    code.focus();
+                } else {
+                    render(data);
+                }
+            } catch (e) { status.textContent = e.message; }
+        });
+        verify.addEventListener('click', async () => {
+            status.textContent = '';
+            try { render(await call('POST', { code: code.value.trim() }, '/verify')); code.value = ''; } catch (e) { status.textContent = e.message; }
         });
 
         fetch(API, { credentials: 'same-origin' })

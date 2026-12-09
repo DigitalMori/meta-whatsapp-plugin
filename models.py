@@ -42,3 +42,19 @@ class MetaWhatsAppMessageORM(Base):
     last_error = Column(String(500), nullable=True)
     created_at = Column(DateTime, nullable=False, default=utc_now)
     updated_at = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class MetaWhatsAppVerificationORM(Base):
+    """A one-time code sent to a number, until the customer types it back (then the opt-in is recorded)."""
+
+    __tablename__ = "meta_whatsapp_verifications"
+
+    id = Column(Integer, primary_key=True, index=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    phone = Column(Text, nullable=False)  # encrypted PII (international digits)
+    phone_hash = Column(String(64), nullable=False, index=True)  # throttles codes sent to the same number
+    code_digest = Column(String(64), nullable=False)  # keyed hash: the code itself is never stored
+    source = Column(String(30), nullable=False, default="checkout")
+    attempts = Column(Integer, nullable=False, default=0)
+    sent_at = Column(DateTime, nullable=False, default=utc_now)
+    expires_at = Column(DateTime, nullable=False)

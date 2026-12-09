@@ -20,12 +20,14 @@ Sends order updates on WhatsApp (Business Cloud API) to the customers of [ZenSho
 | Default country code | empty | Added to numbers entered without an international prefix. Empty: the prefix of the store's tax country. |
 | Template language | empty | Language of the approved templates, e.g. `en_US`. Empty: the default store language. Set it if your templates use a regional code such as `pt_BR`. |
 | Template: order received / payment confirmed / order shipped / order cancelled | empty | Approved template name. Empty: that message is not sent. |
+| Template: number verification | empty | Approved template whose first body variable `{{1}}` receives a 6-digit one-time code. **Required** for the opt-in (see below). |
 | Graph API version | `v24.0` |  |
 
 ## Behaviour
 
 - Messages go only to opted-in customers, for online orders.
-- The opt-in is offered once the phone number ID, the token and at least one template are set.
+- The opt-in is offered once the phone number ID, the token, the verification template and at least one notification template are set.
+- The number is verified before consent is recorded: the customer receives a 6-digit code (valid 10 minutes, 5 attempts, one request per minute and at most 3 per number per hour) and types it back. Nobody can enrol a number they do not hold.
 - A reply such as `STOP` or `unsubscribe` withdraws consent (needs the webhook).
 - Temporary failures are retried (up to 8 attempts); updates older than 2 days are dropped.
 - The **WhatsApp messages** page (permission `meta_whatsapp:manage`) shows delivery statuses and retries messages.

@@ -1,7 +1,7 @@
 """HTTP adapter of the Meta WhatsApp plugin, mounted under /api/v1/plugins/meta_whatsapp."""
 
-import hmac
 import logging
+import secrets
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.permissions import require_permission
+from app.core.rate_limit import InMemoryRateLimiter
+from app.core.security import safe_compare
 from app.core.utils import utc_now
 from app.db.session import get_db
 from app.repositories.settings import SettingsRepository
@@ -21,7 +23,9 @@ from app.plugins.meta_whatsapp.cloud_client import WhatsAppApiError, WhatsAppClo
 from app.plugins.meta_whatsapp.config import MetaWhatsAppConfig
 from app.plugins.meta_whatsapp.core_adapter import public_base_url, store_config
 from app.plugins.meta_whatsapp.phone import mask_phone, normalize_phone
-from app.plugins.meta_whatsapp.repository import MessageRepository, OptinRepository
+from app.plugins.meta_whatsapp.repository import (
+    MessageRepository, OptinRepository, VerificationRepository, VerificationThrottled,
+)
 from app.plugins.meta_whatsapp.webhook import WebhookSignatureError, parse_update, verify_signature
 
 logger = logging.getLogger(__name__)
@@ -29,6 +33,10 @@ logger = logging.getLogger(__name__)
 API_PREFIX = "/api/v1/plugins/meta_whatsapp"
 MANAGE_PERMISSION = "meta_whatsapp:manage"
 TEST_TEMPLATE, TEST_LANGUAGE = "hello_world", "en_US"  # sample template every WhatsApp Business account has
+
+# A code is a WhatsApp message to a number the customer typed: keep the volume per client low, and the guesses too.
+optin_start_limiter = InMemoryRateLimiter(requests_limit=5, window_seconds=3600, name="meta_whatsapp_optin_start")
+optin_verify_limiter = InMemoryRateLimiter(requests_limit=10, window_seconds=600, name="meta_whatsapp_optin_verify")
 
 router = APIRouter(prefix="/meta_whatsapp", tags=["Plugin: Meta WhatsApp"])
 
@@ -77,19 +85,57 @@ def optin_status(
     return {"offered": config.optin_offered, "opted_in": bool(phone), "phone": mask_phone(phone)}
 
 
-@router.post("/optin")
+@router.post("/optin", dependencies=[Depends(optin_start_limiter)])
 def opt_in(
     payload: OptinRequest,
     user: UserInternal = Depends(require_customer),
     config: MetaWhatsAppConfig = Depends(get_whatsapp_config),
+    client: WhatsAppCloudClient = Depends(get_whatsapp_client),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Step 1: send a one-time code to the number. Consent is recorded only when the code comes back (step 2)."""
     if not config.optin_offered:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="WhatsApp updates are not available.")
     phone = normalize_phone(payload.phone, config.default_country_code)
     if phone is None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Enter a valid mobile number, e.g. +39 333 1234567.")
-    OptinRepository(db).opt_in(user.id, phone, payload.source, utc_now())
+    optins, verifications = OptinRepository(db), VerificationRepository(db)
+    if optins.active_phone(user.id) == phone:
+        return {"opted_in": True, "phone": mask_phone(phone)}  # already verified: no new code
+    code = f"{secrets.randbelow(10 ** 6):06d}"
+    try:
+        verifications.start(user.id, phone, payload.source, code, utc_now())
+    except VerificationThrottled:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many codes requested. Try again later.")
+    db.commit()
+    try:
+        client.send_template(phone, config.verification_template, config.language, [code])
+    except WhatsAppApiError as exc:
+        logger.warning("WhatsApp verification code not sent to %s: %s", mask_phone(phone), exc)
+        verifications.discard(user.id)
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not send the verification code.")
+    return {"verification_required": True, "phone": mask_phone(phone)}
+
+
+class OptinVerifyRequest(BaseModel):
+    code: str = Field(..., pattern=r"^\d{6}$")
+
+
+@router.post("/optin/verify", dependencies=[Depends(optin_verify_limiter)])
+def verify_optin(
+    payload: OptinVerifyRequest,
+    user: UserInternal = Depends(require_customer),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Step 2: the code received on WhatsApp proves the number is the customer's; only now consent is recorded."""
+    now = utc_now()
+    confirmed = VerificationRepository(db).confirm(user.id, payload.code, now)
+    if confirmed is None:
+        db.commit()  # the failed attempt (or the expiry) is kept
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The code is not valid or has expired.")
+    phone, source = confirmed
+    OptinRepository(db).opt_in(user.id, phone, source, now)
     db.commit()
     return {"opted_in": True, "phone": mask_phone(phone)}
 
@@ -97,6 +143,7 @@ def opt_in(
 @router.delete("/optin")
 def opt_out(user: UserInternal = Depends(require_customer), db: Session = Depends(get_db)) -> Dict[str, bool]:
     OptinRepository(db).opt_out(user.id, utc_now())
+    VerificationRepository(db).discard(user.id)
     db.commit()
     return {"opted_in": False}
 
@@ -111,7 +158,7 @@ def verify_webhook(
     config: MetaWhatsAppConfig = Depends(get_whatsapp_config),
 ) -> str:
     """Subscription handshake: echo the challenge only for our verify token."""
-    if mode != "subscribe" or not config.verify_token or not token or not hmac.compare_digest(token, config.verify_token):
+    if mode != "subscribe" or not safe_compare(token, config.verify_token):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verification failed.")
     if not challenge or not challenge.isdigit():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid challenge.")

@@ -20,9 +20,10 @@ from app.plugins.meta_whatsapp.config import (
     PAYMENT_CONFIRMED,
     PHONE_NUMBER_ID_KEY,
     TEMPLATE_KEYS,
+    VERIFICATION_TEMPLATE_KEY,
     VERIFY_TOKEN_KEY,
 )
-from app.plugins.meta_whatsapp.models import MetaWhatsAppMessageORM, MetaWhatsAppOptinORM
+from app.plugins.meta_whatsapp.models import MetaWhatsAppMessageORM, MetaWhatsAppOptinORM, MetaWhatsAppVerificationORM
 from app.plugins.meta_whatsapp.router import MANAGE_PERMISSION
 from app.plugins.meta_whatsapp.router import router as meta_whatsapp_router
 
@@ -61,7 +62,7 @@ class MetaWhatsAppPlugin(BasePlugin):
         return [{"code": MANAGE_PERMISSION, "description": N_("Monitor and retry WhatsApp order messages")}]
 
     def get_models(self) -> List[Any]:
-        return [MetaWhatsAppOptinORM, MetaWhatsAppMessageORM]
+        return [MetaWhatsAppOptinORM, MetaWhatsAppMessageORM, MetaWhatsAppVerificationORM]
 
     def get_api_router(self) -> Optional[APIRouter]:
         return meta_whatsapp_router
@@ -137,6 +138,13 @@ class MetaWhatsAppPlugin(BasePlugin):
                 "default": "",
                 "description": TEMPLATE_PARAMS_HELP,
             })
+        fields.append({
+            "key": VERIFICATION_TEMPLATE_KEY,
+            "label": N_("Template: number verification"),
+            "type": "text",
+            "default": "",
+            "description": N_("Name of the approved template that carries the one-time code in its first body variable {{1}}. Required: without it customers cannot turn WhatsApp updates on, because their number is verified first."),
+        })
         fields.append({
             "key": GRAPH_VERSION_KEY,
             "label": N_("Graph API version"),

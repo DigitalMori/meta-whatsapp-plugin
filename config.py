@@ -13,6 +13,8 @@ VERIFY_TOKEN_KEY = "meta_whatsapp_webhook_secret"
 COUNTRY_CODE_KEY = "meta_whatsapp_default_country_code"
 LANGUAGE_KEY = "meta_whatsapp_template_language"
 GRAPH_VERSION_KEY = "meta_whatsapp_graph_version"
+# Approved template that carries the one-time code ({{1}}) sent to prove the customer owns the number.
+VERIFICATION_TEMPLATE_KEY = "meta_whatsapp_template_verification"
 
 # Notification -> setting holding the name of its approved template (empty: notification off).
 ORDER_RECEIVED = "order_received"
@@ -73,6 +75,7 @@ class MetaWhatsAppConfig:
     language: str = FALLBACK_LANGUAGE
     graph_version: str = DEFAULT_GRAPH_VERSION
     templates: Dict[str, str] = field(default_factory=dict)  # notification -> template name
+    verification_template: str = ""
 
     @property
     def sending_ready(self) -> bool:
@@ -84,8 +87,8 @@ class MetaWhatsAppConfig:
 
     @property
     def optin_offered(self) -> bool:
-        """Customers are asked to opt in only once something can actually be sent."""
-        return self.sending_ready and any(self.templates.values())
+        """Customers are asked to opt in only once something can be sent AND the number can be verified."""
+        return self.sending_ready and any(self.templates.values()) and bool(self.verification_template)
 
     def template_for(self, notification: str) -> str:
         return self.templates.get(notification, "")
@@ -102,6 +105,7 @@ class MetaWhatsAppConfig:
         for notification, key in TEMPLATE_KEYS.items():
             name = str(extra.get(key) or "").strip().lower()
             templates[notification] = name if _TEMPLATE_NAME.fullmatch(name) else ""
+        verification = str(extra.get(VERIFICATION_TEMPLATE_KEY) or "").strip().lower()
         return cls(
             phone_number_id=phone_number_id if phone_number_id.isdigit() else "",
             access_token=_secret(extra.get(ACCESS_TOKEN_KEY)),
@@ -111,4 +115,5 @@ class MetaWhatsAppConfig:
             language=language,
             graph_version=_clean_version(extra.get(GRAPH_VERSION_KEY)),
             templates=templates,
+            verification_template=verification if _TEMPLATE_NAME.fullmatch(verification) else "",
         )

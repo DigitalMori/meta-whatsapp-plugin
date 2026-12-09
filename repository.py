@@ -2,16 +2,16 @@
 
 import hashlib
 import hmac
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.security import decrypt_field, derive_cryptographic_key, encrypt_field
+from app.core.security import decrypt_field, derive_cryptographic_key, encrypt_field, safe_compare
 from app.core.utils import utc_now
-from app.plugins.meta_whatsapp.models import MetaWhatsAppMessageORM, MetaWhatsAppOptinORM
+from app.plugins.meta_whatsapp.models import MetaWhatsAppMessageORM, MetaWhatsAppOptinORM, MetaWhatsAppVerificationORM
 
 PENDING, SENDING, ACCEPTED, DISCARDED = "pending", "sending", "accepted", "discarded"
 DELIVERY_STATUSES = ("sent", "delivered", "read", "failed")
@@ -24,6 +24,78 @@ def phone_lookup_hash(phone: str) -> str:
     """Keyed hash of a number: finds a customer from an inbound message without storing it in clear."""
     key = derive_cryptographic_key("meta-whatsapp-phone-lookup")
     return hmac.new(key, phone.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+CODE_TTL = timedelta(minutes=10)
+RESEND_COOLDOWN = timedelta(seconds=60)
+MAX_CODE_ATTEMPTS = 5
+MAX_CODES_PER_NUMBER_PER_HOUR = 3  # across customers: nobody can flood a third party's phone with codes
+
+
+class VerificationThrottled(Exception):
+    """Too many codes were requested (for this customer or for this number)."""
+
+
+def code_digest(user_id: int, phone: str, code: str) -> str:
+    """Keyed hash binding a code to one customer and one number."""
+    key = derive_cryptographic_key("meta-whatsapp-otp")
+    return hmac.new(key, f"{user_id}:{phone}:{code}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _utc_naive(moment: datetime) -> datetime:
+    """The database keeps naive UTC datetimes (SQLite returns them without tzinfo): compare like with like."""
+    return moment.astimezone(timezone.utc).replace(tzinfo=None) if moment.tzinfo else moment
+
+
+class VerificationRepository:
+    """One pending code per customer. No commits: the caller owns the transaction."""
+
+    def __init__(self, session: Session):
+        self._session = session
+
+    def _row(self, user_id: int) -> Optional[MetaWhatsAppVerificationORM]:
+        return self._session.query(MetaWhatsAppVerificationORM).filter_by(user_id=user_id).first()
+
+    def start(self, user_id: int, phone: str, source: str, code: str, now: datetime) -> None:
+        now = _utc_naive(now)
+        row = self._row(user_id)
+        if row is not None and now - row.sent_at < RESEND_COOLDOWN:
+            raise VerificationThrottled("wait before asking for another code")
+        number_hash = phone_lookup_hash(phone)
+        sent_to_number = self._session.query(func.count(MetaWhatsAppVerificationORM.id)).filter(
+            MetaWhatsAppVerificationORM.phone_hash == number_hash,
+            MetaWhatsAppVerificationORM.user_id != user_id,
+            MetaWhatsAppVerificationORM.sent_at >= now - timedelta(hours=1),
+        ).scalar() or 0
+        if sent_to_number >= MAX_CODES_PER_NUMBER_PER_HOUR:
+            raise VerificationThrottled("too many codes for this number")
+        if row is None:
+            row = MetaWhatsAppVerificationORM(user_id=user_id)
+            self._session.add(row)
+        row.phone, row.phone_hash = encrypt_field(phone), number_hash
+        row.code_digest, row.source, row.attempts = code_digest(user_id, phone, code), source[:30], 0
+        row.sent_at, row.expires_at = now, now + CODE_TTL
+        self._session.flush()
+
+    def discard(self, user_id: int) -> None:
+        self._session.query(MetaWhatsAppVerificationORM).filter_by(user_id=user_id).delete(synchronize_session=False)
+
+    def confirm(self, user_id: int, code: str, now: datetime) -> Optional[Tuple[str, str]]:
+        """``(phone, source)`` when ``code`` is the pending one; None otherwise. Every miss counts as an attempt."""
+        now = _utc_naive(now)
+        row = self._row(user_id)
+        if row is None:
+            return None
+        if now >= row.expires_at or row.attempts >= MAX_CODE_ATTEMPTS:
+            self._session.delete(row)
+            return None
+        phone = decrypt_field(row.phone) or ""
+        if not phone or not safe_compare(code_digest(user_id, phone, code), row.code_digest):
+            row.attempts += 1
+            return None
+        source = row.source
+        self._session.delete(row)
+        return phone, source
 
 
 class OptinRepository:
@@ -156,4 +228,4 @@ class MessageRepository:
         return result
 
 
-__all__ = ["OptinRepository", "MessageRepository", "phone_lookup_hash", "STATUSES"]
+__all__ = ["OptinRepository", "MessageRepository", "VerificationRepository", "VerificationThrottled", "phone_lookup_hash", "STATUSES"]

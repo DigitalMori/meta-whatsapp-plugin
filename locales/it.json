@@ -54,5 +54,11 @@
   "We will use the phone number above. You can stop them at any time from your profile or by replying STOP.": "Useremo il numero di telefono indicato sopra. Puoi disattivarli in qualsiasi momento dal tuo profilo o rispondendo STOP.",
   "Enter your mobile number above to receive WhatsApp updates.": "Inserisci il tuo numero di cellulare qui sopra per ricevere gli aggiornamenti su WhatsApp.",
   "WhatsApp updates on for {phone}.": "Aggiornamenti WhatsApp attivi per {phone}.",
-  "WhatsApp updates off.": "Aggiornamenti WhatsApp disattivati."
+  "WhatsApp updates off.": "Aggiornamenti WhatsApp disattivati.",
+  "Template: number verification": "Template: verifica del numero",
+  "Name of the approved template that carries the one-time code in its first body variable {{1}}. Required: without it customers cannot turn WhatsApp updates on, because their number is verified first.": "Nome del template approvato che contiene il codice monouso nella prima variabile del testo {{1}}. Obbligatorio: senza di esso i clienti non possono attivare gli aggiornamenti WhatsApp, perché il numero viene prima verificato.",
+  "We sent a code on WhatsApp to {phone}. Enter it below.": "Abbiamo inviato un codice su WhatsApp a {phone}. Inseriscilo qui sotto.",
+  "We sent a code on WhatsApp to {phone}. Enter it to confirm.": "Abbiamo inviato un codice su WhatsApp a {phone}. Inseriscilo per confermare.",
+  "Verify": "Verifica",
+  "Verification code": "Codice di verifica"
 }

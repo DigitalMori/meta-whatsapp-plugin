@@ -29,17 +29,18 @@ from app.plugins.meta_whatsapp.config import (
     LANGUAGE_KEY,
     PHONE_NUMBER_ID_KEY,
     TEMPLATE_KEYS,
+    VERIFICATION_TEMPLATE_KEY,
     VERIFY_TOKEN_KEY,
     MetaWhatsAppConfig,
 )
 from app.plugins.meta_whatsapp.core_adapter import store_config
 from app.plugins.meta_whatsapp.dialing import dialing_prefix
 from app.plugins.meta_whatsapp.dispatcher import MAX_AGE, MessageDispatcher
-from app.plugins.meta_whatsapp.models import MetaWhatsAppMessageORM, MetaWhatsAppOptinORM
+from app.plugins.meta_whatsapp.models import MetaWhatsAppMessageORM, MetaWhatsAppOptinORM, MetaWhatsAppVerificationORM
 from app.plugins.meta_whatsapp.notifications import format_amount, message_key, template_parameters
 from app.plugins.meta_whatsapp.phone import mask_phone, normalize_phone
 from app.plugins.meta_whatsapp.plugin import MetaWhatsAppPlugin
-from app.plugins.meta_whatsapp.repository import MessageRepository, OptinRepository
+from app.plugins.meta_whatsapp.repository import MAX_CODE_ATTEMPTS, MessageRepository, OptinRepository, VerificationRepository
 from app.plugins.meta_whatsapp.webhook import WebhookSignatureError, parse_update, verify_signature
 from tests.conftest import ADMIN_HEADERS, TestingSessionLocal
 
@@ -48,6 +49,7 @@ TOKEN = "EAAB-whatsapp-token"
 APP_SECRET = "wa-app-secret"
 VERIFY = "verify-me-please"
 API = "/api/v1/plugins/meta_whatsapp"
+VERIFICATION_TEMPLATE = "verify_number_v1"
 TEMPLATES = {"order_received": "order_received_v1", "payment_confirmed": "payment_ok", "order_shipped": "shipped_v2", "order_cancelled": "cancelled_v1"}
 
 
@@ -66,13 +68,13 @@ def _set_extra(values: Dict[str, Any]) -> None:
         db.commit()
 
 
-ALL_KEYS = [PHONE_NUMBER_ID_KEY, ACCESS_TOKEN_KEY, APP_SECRET_KEY, VERIFY_TOKEN_KEY, LANGUAGE_KEY, *TEMPLATE_KEYS.values()]
+ALL_KEYS = [VERIFICATION_TEMPLATE_KEY, PHONE_NUMBER_ID_KEY, ACCESS_TOKEN_KEY, APP_SECRET_KEY, VERIFY_TOKEN_KEY, LANGUAGE_KEY, *TEMPLATE_KEYS.values()]
 
 
 @pytest.fixture
 def configured(monkeypatch):
     _set_extra({PHONE_NUMBER_ID_KEY: PHONE_NUMBER_ID, ACCESS_TOKEN_KEY: TOKEN, APP_SECRET_KEY: APP_SECRET, VERIFY_TOKEN_KEY: VERIFY,
-                LANGUAGE_KEY: "it",
+                LANGUAGE_KEY: "it", VERIFICATION_TEMPLATE_KEY: VERIFICATION_TEMPLATE,
                 **{TEMPLATE_KEYS[n]: name for n, name in TEMPLATES.items()}})
     kicks: List[int] = []
     monkeypatch.setattr(runtime, "request_delivery", lambda: kicks.append(1))
@@ -89,7 +91,7 @@ def test_config():
     assert not MetaWhatsAppConfig.from_settings({}).optin_offered
     config = MetaWhatsAppConfig.from_settings({
         PHONE_NUMBER_ID_KEY: PHONE_NUMBER_ID, ACCESS_TOKEN_KEY: TOKEN,
-        TEMPLATE_KEYS["order_shipped"]: " Shipped_V2 ", TEMPLATE_KEYS["order_received"]: "bad name!",
+        TEMPLATE_KEYS["order_shipped"]: " Shipped_V2 ", VERIFICATION_TEMPLATE_KEY: "verify_v1", TEMPLATE_KEYS["order_received"]: "bad name!",
         "meta_whatsapp_default_country_code": "+41", "meta_whatsapp_template_language": "en_US",
     })
     assert config.sending_ready and config.optin_offered and not config.webhook_ready
@@ -333,7 +335,24 @@ def _as_customer(user: Any) -> TestClient:
     return http
 
 
-def test_optin_endpoints(configured):
+@pytest.fixture
+def wa_client(monkeypatch):
+    """The WhatsApp client is replaced by a recorder: the tests read the code from what would have been sent."""
+    from app.plugins.meta_whatsapp import router as wa_router
+
+    fake = _FakeClient()
+    app.dependency_overrides[wa_router.get_whatsapp_client] = lambda: fake
+    monkeypatch.setattr(wa_router.optin_start_limiter, "requests_limit", 1000)
+    monkeypatch.setattr(wa_router.optin_verify_limiter, "requests_limit", 1000)
+    yield fake
+    app.dependency_overrides.pop(wa_router.get_whatsapp_client, None)
+
+
+def _sent_code(fake) -> str:
+    return fake.sent[-1][3][0]
+
+
+def test_optin_requires_a_verified_number(configured, wa_client):
     with TestingSessionLocal() as db:
         user = _customer(db, phone=None)
     assert TestClient(app).get(f"{API}/optin").json() == {"offered": True, "opted_in": False, "phone": ""}
@@ -341,11 +360,111 @@ def test_optin_endpoints(configured):
     http = _as_customer(user)
     assert http.post(f"{API}/optin", json={"phone": "12"}).status_code == 422
     assert http.post(f"{API}/optin", json={"phone": "333 7654321", "source": "evil"}).status_code == 422
-    saved = http.post(f"{API}/optin", json={"phone": "333 7654321"}).json()
-    assert saved == {"opted_in": True, "phone": "•" * 9 + "321"}
+
+    started = http.post(f"{API}/optin", json={"phone": "333 7654321"}).json()
+    assert started == {"verification_required": True, "phone": "•" * 9 + "321"}
+    to, template, language, parameters = wa_client.sent[-1]
+    assert (to, template, language) == ("393337654321", VERIFICATION_TEMPLATE, "it") and len(parameters) == 1
+    code = _sent_code(wa_client)
+    assert code.isdigit() and len(code) == 6
+    assert http.get(f"{API}/optin").json()["opted_in"] is False      # typing a number is not consent
+
+    with TestingSessionLocal() as db:
+        row = db.query(MetaWhatsAppVerificationORM).filter_by(user_id=user.id).one()
+        assert code not in (row.code_digest, row.phone) and "393337654321" not in row.phone  # nothing readable stored
+    wrong = "000000" if code != "000000" else "111111"
+    assert http.post(f"{API}/optin/verify", json={"code": wrong}).status_code == 422
+    assert http.post(f"{API}/optin/verify", json={"code": "12ab"}).status_code == 422
+    assert http.get(f"{API}/optin").json()["opted_in"] is False
+    assert http.post(f"{API}/optin/verify", json={"code": code}).json() == {"opted_in": True, "phone": "•" * 9 + "321"}
     assert http.get(f"{API}/optin").json()["opted_in"] is True
+    assert http.post(f"{API}/optin/verify", json={"code": code}).status_code == 422   # a code works once
     assert http.delete(f"{API}/optin").json() == {"opted_in": False}
     assert http.get(f"{API}/optin").json()["opted_in"] is False
+
+
+def test_the_same_number_is_not_verified_twice(configured, wa_client):
+    with TestingSessionLocal() as db:
+        user = _customer(db, phone=None)
+    http = _as_customer(user)
+    http.post(f"{API}/optin", json={"phone": "333 7654321"})
+    http.post(f"{API}/optin/verify", json={"code": _sent_code(wa_client)})
+    sent = len(wa_client.sent)
+    assert http.post(f"{API}/optin", json={"phone": "+39 333 765 4321"}).json()["opted_in"] is True
+    assert len(wa_client.sent) == sent                                              # no new code
+
+
+def test_codes_are_rate_limited_per_customer_and_per_number(configured, wa_client):
+    with TestingSessionLocal() as db:
+        first, second = _customer(db, phone=None), _customer(db, phone=None)
+    http = _as_customer(first)
+    assert http.post(f"{API}/optin", json={"phone": "333 1112222"}).status_code == 200
+    assert http.post(f"{API}/optin", json={"phone": "333 1112222"}).status_code == 429   # resend cooldown
+    # a third party's number cannot be flooded with codes from several accounts
+    with TestingSessionLocal() as db:
+        users = [_customer(db, phone=None) for _ in range(2)]  # with the first customer: 3 codes in the hour
+        repo = VerificationRepository(db)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        for user in users:
+            repo.start(user.id, "393331112222", "checkout", "123456", now)
+        db.commit()
+    assert _as_customer(second).post(f"{API}/optin", json={"phone": "333 1112222"}).status_code == 429
+    with TestingSessionLocal() as db:
+        db.query(MetaWhatsAppVerificationORM).delete()
+        db.commit()
+
+
+def test_wrong_guesses_and_expiry_burn_the_code(configured, wa_client):
+    with TestingSessionLocal() as db:
+        user = _customer(db, phone=None)
+    http = _as_customer(user)
+    http.post(f"{API}/optin", json={"phone": "333 7654321"})
+    code = _sent_code(wa_client)
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(MAX_CODE_ATTEMPTS):
+        assert http.post(f"{API}/optin/verify", json={"code": wrong}).status_code == 422
+    assert http.post(f"{API}/optin/verify", json={"code": code}).status_code == 422   # too many misses: the right code is refused too
+    assert http.get(f"{API}/optin").json()["opted_in"] is False
+
+    wa_client.sent.clear()
+    with TestingSessionLocal() as db:
+        db.query(MetaWhatsAppVerificationORM).delete()
+        db.commit()
+    http.post(f"{API}/optin", json={"phone": "333 7654321"})
+    with TestingSessionLocal() as db:
+        row = db.query(MetaWhatsAppVerificationORM).filter_by(user_id=user.id).one()
+        row.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
+        db.commit()
+    assert http.post(f"{API}/optin/verify", json={"code": _sent_code(wa_client)}).status_code == 422
+
+
+def test_a_code_belongs_to_one_customer(configured, wa_client):
+    with TestingSessionLocal() as db:
+        owner, other = _customer(db, phone=None), _customer(db, phone=None)
+    _as_customer(owner).post(f"{API}/optin", json={"phone": "333 7654321"})
+    assert _as_customer(other).post(f"{API}/optin/verify", json={"code": _sent_code(wa_client)}).status_code == 422
+
+
+def test_failed_delivery_of_the_code_leaves_nothing_pending(configured, wa_client):
+    with TestingSessionLocal() as db:
+        user = _customer(db, phone=None)
+    wa_client.errors.append(WhatsAppApiError("template rejected", False))
+    http = _as_customer(user)
+    assert http.post(f"{API}/optin", json={"phone": "333 7654321"}).status_code == 502
+    with TestingSessionLocal() as db:
+        assert db.query(MetaWhatsAppVerificationORM).filter_by(user_id=user.id).count() == 0
+
+
+def test_optin_is_not_offered_without_a_verification_template(configured):
+    _set_extra({VERIFICATION_TEMPLATE_KEY: None})
+    assert TestClient(app).get(f"{API}/optin").json()["offered"] is False
+
+
+def test_webhook_handshake_with_non_ascii_token_is_refused_not_a_crash(configured):
+    http = TestClient(app)
+    response = http.get(f"{API}/webhook", params={"hub.mode": "subscribe", "hub.verify_token": "é", "hub.challenge": "123"})
+    assert response.status_code == 403
+    assert http.post(f"{API}/webhook", content=b"{}", headers={"x-hub-signature-256": "sha256=é".encode("utf-8")}).status_code == 403
 
 
 def test_optin_is_not_offered_until_configured():
